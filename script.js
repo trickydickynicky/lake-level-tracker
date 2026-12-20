@@ -4,7 +4,7 @@ const TAPPAN_INFLOW_TS_NAMES = [
     'Tappan-Lake.Flow.Inst.15Minutes.0.OBS'
 ];
 
-async function fetchTappanInflow(days, currentOnly = false) {
+async function fetchTappanInflow(days) {
     const name = 'Tappan-Lake.Flow.Inst.15Minutes.0.OBS';
     const nameDV = 'Tappan-Lake.Flow.Ave.~1Day.1Day.OBS'; // daily average for longer views
 
@@ -37,9 +37,6 @@ async function fetchTappanInflow(days, currentOnly = false) {
         const recentValues = (recentData?.values || []).filter(v => v[1] !== null);
         if (recentValues.length === 0) return null;
         const current = recentValues[recentValues.length - 1][1];
-        if (currentOnly) {
-            return { current, series: [], units: recentData.units || 'cfs' };
-        }
 
         // For chart series, pick strategy based on time range
         let chartValues = recentValues;
@@ -369,31 +366,6 @@ async function loadItemData(item) {
     return d;
 }
 
-const PRIORITY_SITE = '03128000'; // Tappan Lake
-let tappanGate = null;
-let tappanSettled = false;
-
-// Starts Tappan's fetch once. Caps the wait at 8s so a slow Tappan can't block the app.
-function tappanFirst() {
-    if (!tappanGate) {
-        const tappan = lakes.find(l => l.siteId === PRIORITY_SITE);
-        tappanGate = Promise.race([
-            loadItemData(tappan),
-            new Promise(resolve => setTimeout(() => resolve(null), 8000))
-        ]).catch(() => null).finally(() => { tappanSettled = true; });
-    }
-    return tappanGate;
-}
-
-async function loadWithPriority(item) {
-    if (item.siteId === PRIORITY_SITE) {
-        if (tappanSettled) return loadItemData(item);
-        return (await tappanFirst()) || dataCache.get(cacheKey(item)) || null;
-    }
-    await tappanFirst();
-    return loadItemData(item);
-}
-
 // Search functionality
 let searchSeq = 0;
 lakeSearch.addEventListener('input', async (e) => {
@@ -529,8 +501,6 @@ async function fetchLakeCurrentData(lake) {
         const result = {};
 
         if (lake.fields) {
-            const hasUSACE = lake.fields.some(f => f.parameterCd === 'USACE' || f.parameterCd === 'USACE_COMBO');
-            const inflowPromise = hasUSACE ? fetchTappanInflow(2, true) : null;
             // Handle USGS fields as before
             const usgsFields = lake.fields.filter(f => f.parameterCd !== 'USACE' && f.parameterCd !== 'USACE_COMBO');
             const requests = usgsFields.map(field =>
@@ -562,9 +532,10 @@ async function fetchLakeCurrentData(lake) {
                 }
             });
 
-                   // Handle USACE inflow fields
-                   if (hasUSACE) {
-                    const inflowResult = await inflowPromise;
+            // Handle USACE inflow fields
+            const hasUSACE = lake.fields.some(f => f.parameterCd === 'USACE' || f.parameterCd === 'USACE_COMBO');
+            if (hasUSACE) {
+                const inflowResult = await fetchTappanInflow(2);
                 if (inflowResult) {
                     result['inflow'] = { value: inflowResult.current.toFixed(1), unit: 'cfs', dec: 1 };
                     // combo card just shows inflow value as a teaser
@@ -588,7 +559,7 @@ function mountRows(items, container, gen, getGen, tasks) {
         let card = createLakeCard(item, cached, false);
         container.appendChild(card);
         tasks.push(async () => {
-            const d = await loadWithPriority(item);
+            const d = await loadItemData(item);
             if (gen !== getGen()) return;
             const next = createLakeCard(item, d || cached, true, d ? cached : null);
             card.replaceWith(next);
@@ -1244,7 +1215,6 @@ function setupRangePills() {
 
 // Initialize function
 async function initialize() {
-    tappanFirst();
     launchScreen.style.display = 'flex';
     mainContent.style.display = 'none';
     currentLake = null;
