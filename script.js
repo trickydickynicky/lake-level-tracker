@@ -4,7 +4,7 @@ const TAPPAN_INFLOW_TS_NAMES = [
     'Tappan-Lake.Flow.Inst.15Minutes.0.OBS'
 ];
 
-async function fetchTappanInflow(days) {
+async function fetchTappanInflow(days, currentOnly = false) {
     const name = 'Tappan-Lake.Flow.Inst.15Minutes.0.OBS';
     const nameDV = 'Tappan-Lake.Flow.Ave.~1Day.1Day.OBS'; // daily average for longer views
 
@@ -33,6 +33,9 @@ async function fetchTappanInflow(days) {
         const recentValues = (recentData?.values || []).filter(v => v[1] !== null);
         if (recentValues.length === 0) return null;
         const current = recentValues[recentValues.length - 1][1];
+        if (currentOnly) {
+            return { current, series: [], units: recentData.units || 'cfs' };
+        }
 
         // For chart series, pick strategy based on time range
         let chartValues = recentValues;
@@ -126,27 +129,28 @@ const lakes = [
             { key: 'inflow', label: 'INFLOW', unit: 'cfs', icon: 'fa-arrow-right', siteId: 'TPPN', parameterCd: 'USACE', tempConversion: false },
             { key: 'flowCombo', label: 'OUTFLOW + INFLOW', unit: 'cfs', icon: 'fa-exchange-alt', siteId: 'TPPN', parameterCd: 'USACE_COMBO', tempConversion: false },
             F.wt('03127989'), F.at('402120081134200')),
-        thresholds: [
-            'At 899.30 ft: Summer Pool',
-            'At 898.3 ft: Stuck on Lift',
-            'At 900.5 ft: Remove Gangplank',
-            'At 901.5 ft: Remove Lift',
-            'Below 896.3 ft: Boat ramp closed',
-            'Below 897.3 ft: Public Boat Ramp closed',
-            'At 893.30 ft: Winter Pool',
-            'At 899 ft: Unregulated flow begins at orifice',
-            'Above 900.8 ft: Beach closed',
-            'Above 901.9 ft: County Rd. 25, Fisher Farm flooded',
-            'Above 902.5 ft: Franklin Twp. Rd. Monroe flooded',
-            'Above 902.7 ft: County Rd. 22, 250 yards off Rt. 250, flooded',
-            'Above 902.7 ft: State Rt. 646, 150 yards off Rt. 250, flooded',
-            'Above 903 ft: Twp. Rd. 313, 314 flooded',
-            'Above 905 ft: Twp. Rd. 215 flooded',
-            'Above 906 ft: State Route 250 flooded at various points',
-            'Above 906 ft: State Route 210 flooded at various points',
-            'Above 907 ft: Country Market service station and ceramic shop closed',
-            'Above 909 ft: Tappan Marina closed'
-        ]
+            thresholds: [
+                'At 893.30 ft: Winter Pool',
+                'Below 896.3 ft: Boat ramp closed',
+                'At 896.5 ft: Water down halfway of dock',
+                'Below 897.3 ft: Public Boat Ramp closed',
+                'At 898.3 ft: Stuck on Lift',
+                'At 899 ft: Unregulated flow begins at orifice',
+                'At 899.30 ft: Summer Pool',
+                'At 900.5 ft: Remove Gangplank',
+                'Above 900.8 ft: Beach closed',
+                'At 901.5 ft: Remove Lift',
+                'Above 901.9 ft: County Rd. 25, Fisher Farm flooded',
+                'Above 902.5 ft: Franklin Twp. Rd. Monroe flooded',
+                'Above 902.7 ft: County Rd. 22, 250 yards off Rt. 250, flooded',
+                'Above 902.7 ft: State Rt. 646, 150 yards off Rt. 250, flooded',
+                'Above 903 ft: Twp. Rd. 313, 314 flooded',
+                'Above 905 ft: Twp. Rd. 215 flooded',
+                'Above 906 ft: State Route 250 flooded at various points',
+                'Above 906 ft: State Route 210 flooded at various points',
+                'Above 907 ft: Country Market service station and ceramic shop closed',
+                'Above 909 ft: Tappan Marina closed'
+            ]
     },
     mkLake('Seneca Lake', '03141000', 'Noble County, OH', '62614', F.of('03141500'), F.wt('03140900'), F.at('395521081260500')),
     mkLake('Atwood Lake', '03121000', 'Tuscarawas County, OH', '62614', F.of('03121500'), F.wt('03120820'), F.at('403127081171000')),
@@ -362,6 +366,31 @@ async function loadItemData(item) {
     return d;
 }
 
+const PRIORITY_SITE = '03128000'; // Tappan Lake
+let tappanGate = null;
+let tappanSettled = false;
+
+// Starts Tappan's fetch once. Caps the wait at 8s so a slow Tappan can't block the app.
+function tappanFirst() {
+    if (!tappanGate) {
+        const tappan = lakes.find(l => l.siteId === PRIORITY_SITE);
+        tappanGate = Promise.race([
+            loadItemData(tappan),
+            new Promise(resolve => setTimeout(() => resolve(null), 8000))
+        ]).catch(() => null).finally(() => { tappanSettled = true; });
+    }
+    return tappanGate;
+}
+
+async function loadWithPriority(item) {
+    if (item.siteId === PRIORITY_SITE) {
+        if (tappanSettled) return loadItemData(item);
+        return (await tappanFirst()) || dataCache.get(cacheKey(item)) || null;
+    }
+    await tappanFirst();
+    return loadItemData(item);
+}
+
 // Search functionality
 let searchSeq = 0;
 lakeSearch.addEventListener('input', async (e) => {
@@ -497,6 +526,8 @@ async function fetchLakeCurrentData(lake) {
         const result = {};
 
         if (lake.fields) {
+            const hasUSACE = lake.fields.some(f => f.parameterCd === 'USACE' || f.parameterCd === 'USACE_COMBO');
+            const inflowPromise = hasUSACE ? fetchTappanInflow(2, true) : null;
             // Handle USGS fields as before
             const usgsFields = lake.fields.filter(f => f.parameterCd !== 'USACE' && f.parameterCd !== 'USACE_COMBO');
             const requests = usgsFields.map(field =>
@@ -528,10 +559,9 @@ async function fetchLakeCurrentData(lake) {
                 }
             });
 
-            // Handle USACE inflow fields
-            const hasUSACE = lake.fields.some(f => f.parameterCd === 'USACE' || f.parameterCd === 'USACE_COMBO');
-            if (hasUSACE) {
-                const inflowResult = await fetchTappanInflow(2);
+                  // Handle USACE inflow fields
+                  if (hasUSACE) {
+                    const inflowResult = await inflowPromise;
                 if (inflowResult) {
                     result['inflow'] = { value: inflowResult.current.toFixed(1), unit: 'cfs', dec: 1 };
                     // combo card just shows inflow value as a teaser
@@ -555,7 +585,7 @@ function mountRows(items, container, gen, getGen, tasks) {
         let card = createLakeCard(item, cached, false);
         container.appendChild(card);
         tasks.push(async () => {
-            const d = await loadItemData(item);
+            const d = await loadWithPriority(item);
             if (gen !== getGen()) return;
             const next = createLakeCard(item, d || cached, true, d ? cached : null);
             card.replaceWith(next);
@@ -1211,6 +1241,7 @@ function setupRangePills() {
 
 // Initialize function
 async function initialize() {
+    tappanFirst();
     launchScreen.style.display = 'flex';
     mainContent.style.display = 'none';
     currentLake = null;
