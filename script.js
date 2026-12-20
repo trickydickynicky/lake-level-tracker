@@ -9,11 +9,7 @@ async function fetchTappanInflow(days) {
     const nameDV = 'Tappan-Lake.Flow.Ave.~1Day.1Day.OBS'; // daily average for longer views
 
     const formatForCWMS = (date) => {
-        const pad = n => async function loadItemData(item) {
-            const d = await fetchLakeCurrentData(item);
-            if (d) dataCache.set(cacheKey(item), d);
-            return d;
-        }String(n).padStart(2, '0');
+        const pad = n => String(n).padStart(2, '0');
         return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}` +
                `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
     };
